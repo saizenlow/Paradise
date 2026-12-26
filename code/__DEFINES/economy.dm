@@ -12,6 +12,8 @@
 
 /// start-up capital
 #define EXTRA_MONEY 10000
+/// Minimum station balance required to resume payroll.
+#define DEFAULT_RESUME_THRESHOLD 15000
 
 
 /// The name for the default type of money used in the code.

@@ -73,8 +73,8 @@ SUBSYSTEM_DEF(capitalism)
 /// hold the unpaid accounts — we resume that queue instead of rebuilding to avoid double-paying
 /// anyone who already got their salary in the prior cycle.
 /datum/controller/subsystem/capitalism/proc/build_payment_run()
-	// Hysteresis: exiting default requires an EXTRA_MONEY buffer so we don't re-default next cycle.
-	if(default_status && payment_account.money >= EXTRA_MONEY)
+	// Hysteresis: exiting default requires a higher balance so we don't re-default next cycle.
+	if(default_status && payment_account.money >= DEFAULT_RESUME_THRESHOLD)
 		default_status = FALSE
 		default_announce()
 		return
