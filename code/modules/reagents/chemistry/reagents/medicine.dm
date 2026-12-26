@@ -956,7 +956,7 @@
 				// 0% chance of necrosis within 1 minute of death
 				// 40% chance of necrosis after 20 minutes of death
 				necrotize_body(mob, necrosis_prob)
-			mob.update_revive(updating = TRUE, force = TRUE, defib_revive = TRUE)
+			mob.update_revive(updating = TRUE, force = !mob.check_death_method(), defib_revive = TRUE)
 			if(mob.stat == DEAD)
 				mob.visible_message(span_warning("[mob] слегка вздрагива[PLUR_ET_YUT(mob)], но в остальном не реагиру[PLUR_ET_YUT(mob)]!"))
 			else
