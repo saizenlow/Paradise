@@ -193,6 +193,29 @@
 	RegisterSignal(inturf, COMSIG_ATOM_ENTERED, PROC_REF(enter_inlet_turf))
 	RegisterSignal(inturf, COMSIG_ATOM_EXIT, PROC_REF(leave_inlet_turf))
 
+/// Whether the compressor and turbine still form a reciprocal physical pair.
+/obj/machinery/power/compressor/proc/has_turbine()
+	return !QDELETED(turbine) && turbine.compressor == src
+
+/// Whether a linked pair can be started or adjusted through either control panel.
+/obj/machinery/power/compressor/proc/can_control_turbine()
+	return has_turbine() && !(stat & BROKEN) && !(turbine.stat & BROKEN) && bearing_damage < BEARING_DAMAGE_MAX
+
+/// Updates the normalized throttle, rejecting invalid values.
+/obj/machinery/power/compressor/proc/set_throttle(new_throttle)
+	if(!IS_FINITE(new_throttle))
+		return FALSE
+	throttle = clamp(new_throttle, 0, 1)
+	return TRUE
+
+/// Applies a control panel slider value to a working pair.
+/obj/machinery/power/compressor/proc/set_throttle_percentage(value)
+	if(istext(value))
+		value = text2num(value)
+	if(!IS_FINITE(value) || !can_control_turbine())
+		return FALSE
+	return set_throttle(value / 100)
+
 /obj/machinery/power/compressor/proc/check_broken()
 	if(turbine && bearing_damage < BEARING_DAMAGE_MAX)
 		stat &= ~BROKEN
@@ -364,7 +387,7 @@
 
 	compressor.check_broken()
 	// If the compressor cannot function only lose kinetic energy to friction and damage the bearings if over temp
-	if(compressor.stat & BROKEN || compressor.panel_open || !compressor.starter)
+	if(compressor.stat & BROKEN || compressor.panel_open || !compressor.starter || !compressor.inturf || !compressor.has_turbine() || !compressor.turbine.outturf)
 		// Update values that show up on the UI
 		compressor.compression_ratio = 0
 		compressor.pre_burn_temp = 0
@@ -388,9 +411,7 @@
 
 	var/datum/gas_mixture/environment = get_turf_air(compressor.inturf)
 
-	var/atom/turbine_loc = compressor.turbine.loc
-
-	var/datum/gas_mixture/output_side = get_turf_air(get_step(compressor.turbine.loc, turbine_loc.dir))
+	var/datum/gas_mixture/output_side = get_turf_air(compressor.turbine.outturf)
 	// The more we are able to compress the gas the more gas we can shove in the compressor
 	var/transfer_moles = environment.total_moles() * (compressor.compression_ratio / 50) * compressor.throttle
 	var/datum/gas_mixture/removed = environment.remove(transfer_moles)
@@ -564,7 +585,7 @@
 	if(!turbine.compressor)
 		turbine.stat = BROKEN
 
-	if((turbine.stat & BROKEN) || turbine.panel_open || !compressor.starter)
+	if((turbine.stat & BROKEN) || turbine.panel_open || compressor?.turbine != turbine || !compressor.starter || !turbine.outturf)
 		turbine.lastgen = 0
 		return
 
@@ -641,19 +662,21 @@
 /obj/machinery/power/turbine/ui_interact(mob/user, datum/tgui/ui = null)
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
-		ui = new(user, src, "TurbineComputer", name)
+		ui = new(user, src, "TurbineComputer", "Управление газовой турбиной")
 		ui.open()
 
 
 /obj/machinery/power/turbine/ui_data(mob/user)
 	var/list/data = list()
-	data["compressor"] = !isnull(compressor)
-	data["compressor_broken"] = (compressor?.stat & BROKEN)
-	data["turbine"] = !isnull(compressor?.turbine)
-	data["turbine_broken"] = (compressor?.turbine?.stat & BROKEN)
-	data["throttle"] = (compressor?.throttle * 100)
+	var/linked = !QDELETED(compressor) && compressor.turbine == src
+	data["is_local"] = TRUE
+	data["compressor"] = linked
+	data["compressor_broken"] = linked && (compressor.stat & BROKEN)
+	data["turbine"] = TRUE
+	data["turbine_broken"] = (stat & BROKEN)
+	data["throttle"] = linked ? compressor.throttle * 100 : null
 
-	if(compressor?.turbine)
+	if(linked)
 		data["online"] = compressor.starter
 		data["power"] = compressor.turbine.lastgen
 		data["rpm"] = compressor.rpm
@@ -672,12 +695,19 @@
 
 	switch(action)
 		if("toggle_power")
-			if(compressor?.turbine)
+			if(compressor?.turbine == src && (compressor.starter || compressor.can_control_turbine()))
 				compressor.starter = !compressor.starter
 				. = TRUE
 				playsound(src, 'sound/mecha/powerup.ogg', 100, FALSE, 40, 30, falloff_distance = 10)
 
+		if("set_throttle")
+			if(compressor?.turbine == src)
+				. = compressor.set_throttle_percentage(params["throttle"])
+
 		if("reconnect")
+			if(compressor?.turbine == src)
+				return
+			set_compressor(null)
 			locate_machinery()
 			. = TRUE
 
@@ -692,6 +722,22 @@
 
 /obj/machinery/computer/turbine_computer/LateInitialize()
 	locate_machinery()
+
+/obj/machinery/computer/turbine_computer/locate_machinery()
+	if(compressor || !id || !z)
+		return
+
+	var/obj/machinery/power/compressor/matching_compressor
+	for(var/obj/machinery/power/compressor/candidate as anything in SSmachines.get_by_type(/obj/machinery/power/compressor))
+		if(QDELETED(candidate) || candidate.z != z || candidate.comp_id != id)
+			continue
+		// Ambiguous map IDs require a manual link.
+		if(matching_compressor)
+			return
+		matching_compressor = candidate
+
+	if(matching_compressor)
+		set_compressor(matching_compressor)
 
 /obj/machinery/computer/turbine_computer/Destroy()
 	set_compressor(null)
@@ -722,10 +768,10 @@
 		return
 	var/obj/item/multitool/tool = I
 	if(!istype(tool.buffer, /obj/machinery/power/compressor) || QDELETED(tool.buffer))
-		to_chat(user, span_warning("[I]'s buffer holds no turbine compressor."))
+		to_chat(user, span_warning("В буфере мультитула нет компрессора."))
 		return
 	set_compressor(tool.buffer)
-	to_chat(user, span_notice("You link [src] to the turbine compressor in [I]'s buffer."))
+	to_chat(user, span_notice("Консоль привязана к компрессору из буфера мультитула."))
 
 /obj/machinery/computer/turbine_computer/ui_state(mob/user)
 	return GLOB.default_state
@@ -733,19 +779,20 @@
 /obj/machinery/computer/turbine_computer/ui_interact(mob/user, datum/tgui/ui = null)
 	ui = SStgui.try_update_ui(user, src, ui)
 	if(!ui)
-		ui = new(user, src, "TurbineComputer", name)
+		ui = new(user, src, "TurbineComputer", "Управление газовой турбиной")
 		ui.open()
 
 
 /obj/machinery/computer/turbine_computer/ui_data(mob/user)
 	var/list/data = list()
-	data["compressor"] = !isnull(compressor)
+	var/linked = compressor?.has_turbine()
+	data["compressor"] = !QDELETED(compressor)
 	data["compressor_broken"] = (compressor?.stat & BROKEN)
-	data["turbine"] = !isnull(compressor?.turbine)
-	data["turbine_broken"] = (compressor?.turbine?.stat & BROKEN)
-	data["throttle"] = (compressor?.throttle * 100)
+	data["turbine"] = linked
+	data["turbine_broken"] = linked && (compressor.turbine.stat & BROKEN)
+	data["throttle"] = linked ? compressor.throttle * 100 : null
 
-	if(compressor?.turbine)
+	if(linked)
 		data["online"] = compressor.starter
 		data["power"] = compressor.turbine.lastgen
 		data["rpm"] = compressor.rpm
@@ -765,7 +812,7 @@
 
 	switch(action)
 		if("toggle_power")
-			if(compressor?.turbine)
+			if(compressor?.has_turbine() && (compressor.starter || compressor.can_control_turbine()))
 				if(!compressor.starter)
 					playsound(compressor, 'sound/mecha/powerup.ogg', 100, FALSE, 40, 30, falloff_distance = 10)
 				compressor.starter = !compressor.starter
@@ -776,12 +823,11 @@
 			. = TRUE
 
 		if("set_throttle")
-			set_throttle(text2num(params["throttle"]) / 100)
+			. = compressor?.set_throttle_percentage(params["throttle"])
 
 /// Sets the linked compressor's throttle; does nothing once the compressor is gone, as a drag on the knob can arrive after it.
 /obj/machinery/computer/turbine_computer/proc/set_throttle(new_throttle)
-	if(compressor)
-		compressor.throttle = new_throttle
+	return compressor?.set_throttle(new_throttle)
 
 /obj/machinery/computer/turbine_computer/process()
 	src.updateDialog()

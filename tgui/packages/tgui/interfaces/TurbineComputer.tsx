@@ -1,4 +1,5 @@
 import {
+  Box,
   Button,
   Knob,
   LabeledList,
@@ -13,14 +14,16 @@ import { useBackend } from '../backend';
 import { Window } from '../layouts';
 
 type TurbineComputerData = {
-  online: BooleanLike;
-  throttle: number;
-  bearingDamage: number;
+  is_local?: BooleanLike;
+  online?: BooleanLike;
+  throttle?: number;
+  bearingDamage?: number;
 } & TurbineBrokenData;
 
 export const TurbineComputer = (_props) => {
   const { act, data } = useBackend<TurbineComputerData>();
   const {
+    is_local,
     compressor,
     compressor_broken,
     turbine,
@@ -29,42 +32,71 @@ export const TurbineComputer = (_props) => {
     throttle,
     bearingDamage,
   } = data;
-  const operational = Boolean(
-    compressor && !compressor_broken && turbine && !turbine_broken,
-  );
+  const paired = Boolean(compressor && turbine);
+  const operational = paired && !compressor_broken && !turbine_broken;
+  const bearingsFailed =
+    typeof bearingDamage === 'number' && bearingDamage >= 100;
+  const canToggle = (operational && !bearingsFailed) || (paired && !!online);
   return (
     <Window width={400} height={415}>
       <Window.Content>
         <Section
-          title="Status"
+          title="Состояние"
           buttons={
             <>
-              <Button
-                icon={online ? 'power-off' : 'times'}
-                selected={online}
-                disabled={!operational}
-                onClick={() => act('toggle_power')}
-              >
-                {online ? 'Online' : 'Offline'}
-              </Button>
-              <Button icon="times" onClick={() => act('disconnect')}>
-                Disconnect
-              </Button>
+              {paired && (
+                <Button
+                  icon={online ? 'power-off' : 'times'}
+                  selected={online}
+                  disabled={!canToggle}
+                  onClick={() => act('toggle_power')}
+                >
+                  {online ? 'Включена' : 'Выключена'}
+                </Button>
+              )}
+              {is_local
+                ? !compressor && (
+                    <Button icon="link" onClick={() => act('reconnect')}>
+                      Переподключить
+                    </Button>
+                  )
+                : !!compressor && (
+                    <Button icon="unlink" onClick={() => act('disconnect')}>
+                      Отключить консоль
+                    </Button>
+                  )}
             </>
           }
         >
           {operational ? <TurbineWorking /> : <TurbineBroken />}
+          {!is_local && !compressor && (
+            <Box mt={1} color="label">
+              Консоль не подключена к компрессору.
+            </Box>
+          )}
+          {is_local && !paired && (
+            <Box mt={1} color="label">
+              Компрессор и турбина не соединены. Проверьте соединение и нажмите
+              «Переподключить».
+            </Box>
+          )}
+          {paired && !operational && (
+            <Box mt={1} color="bad">
+              Требуется ремонт оборудования.
+            </Box>
+          )}
         </Section>
 
-        {bearingDamage >= 100 ? (
+        {bearingsFailed ? (
           <Stack mb="30px">
-            <Stack.Item bold color="red" fontSize={5} textAlign="center">
-              Bearings Inoperable, Repair Required
+            <Stack.Item bold color="red" textAlign="center">
+              Подшипники неисправны, требуется ремонт.
             </Stack.Item>
           </Stack>
         ) : (
-          <Section title="Throttle">
-            {operational ? (
+          operational &&
+          typeof throttle === 'number' && (
+            <Section title="Положение дросселя">
               <Knob
                 size={3}
                 value={throttle}
@@ -80,10 +112,8 @@ export const TurbineComputer = (_props) => {
                   })
                 }
               />
-            ) : (
-              ''
-            )}
-          </Section>
+            </Section>
+          )
         )}
       </Window.Content>
     </Window>
@@ -92,9 +122,9 @@ export const TurbineComputer = (_props) => {
 
 type TurbineBrokenData = {
   compressor: BooleanLike;
-  compressor_broken: BooleanLike;
+  compressor_broken?: BooleanLike;
   turbine: BooleanLike;
-  turbine_broken: BooleanLike;
+  turbine_broken?: BooleanLike;
 };
 
 // Element Tree for if the turbine is broken
@@ -104,32 +134,41 @@ const TurbineBroken = (_props) => {
   return (
     <LabeledList>
       <LabeledList.Item
-        label="Compressor Status"
+        label="Компрессор"
         color={!compressor || compressor_broken ? 'bad' : 'good'}
       >
-        {compressor_broken ? (compressor ? 'Offline' : 'Missing') : 'Online'}
+        {!compressor
+          ? 'Не подключён'
+          : compressor_broken
+            ? 'Неисправен'
+            : 'Готов'}
       </LabeledList.Item>
       <LabeledList.Item
-        label="Turbine Status"
+        label="Турбина"
         color={!turbine || turbine_broken ? 'bad' : 'good'}
       >
-        {turbine_broken ? (turbine ? 'Offline' : 'Missing') : 'Online'}
+        {!turbine ? 'Не подключена' : turbine_broken ? 'Неисправна' : 'Готова'}
       </LabeledList.Item>
     </LabeledList>
   );
 };
 
 type TurbineWorkingData = {
-  rpm: number;
-  temperature: number;
-  power: number;
-  bearingDamage: number;
-  preBurnTemperature: number;
-  postBurnTemperature: number;
-  thermalEfficiency: number;
-  compressionRatio: number;
-  gasThroughput: number;
+  rpm?: number;
+  temperature?: number;
+  power?: number;
+  bearingDamage?: number;
+  preBurnTemperature?: number;
+  postBurnTemperature?: number;
+  thermalEfficiency?: number;
+  compressionRatio?: number;
+  gasThroughput?: number;
 };
+const metric = (value: number | undefined, unit: string, scale = 1) =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? `${toFixed(value * scale, 2)} ${unit}`
+    : '—';
+
 // Element Tree for if the turbine is working
 const TurbineWorking = (_props) => {
   const { data } = useBackend<TurbineWorkingData>();
@@ -146,41 +185,49 @@ const TurbineWorking = (_props) => {
   } = data;
   return (
     <LabeledList>
-      <LabeledList.Item label="Turbine Speed">{rpm} RPM</LabeledList.Item>
-      <LabeledList.Item label="Effective Compression Ratio">
-        {compressionRatio}:1
+      <LabeledList.Item label="Скорость турбины">
+        {metric(rpm, 'об/мин')}
       </LabeledList.Item>
-      <LabeledList.Item label="Gasmix Pre Burn Temp">
-        {preBurnTemperature} K
+      <LabeledList.Item label="Степень сжатия">
+        {metric(compressionRatio, ':1')}
       </LabeledList.Item>
-      <LabeledList.Item label="Gasmix Post Burn Temp">
-        {postBurnTemperature} K
+      <LabeledList.Item label="Температура до сгорания">
+        {metric(preBurnTemperature, 'К')}
       </LabeledList.Item>
-      <LabeledList.Item label="Compressor Temp">
-        {temperature} K
+      <LabeledList.Item label="Температура после сгорания">
+        {metric(postBurnTemperature, 'К')}
       </LabeledList.Item>
-      <LabeledList.Item label="Thermal Efficiency">
-        {thermalEfficiency * 100} %
+      <LabeledList.Item label="Температура компрессора">
+        {metric(temperature, 'К')}
       </LabeledList.Item>
-      <LabeledList.Item label="Gas Throughput">
-        {gasThroughput / 2} mol/s
+      <LabeledList.Item label="Тепловая эффективность">
+        {metric(thermalEfficiency, '%', 100)}
       </LabeledList.Item>
-      <LabeledList.Item label="Generated Power">
-        {formatPower(power)}
+      <LabeledList.Item label="Расход газа">
+        {metric(gasThroughput, 'моль/с', 0.5)}
       </LabeledList.Item>
-      <LabeledList.Item label="Bearing Damage">
-        <ProgressBar
-          value={bearingDamage}
-          minValue={0}
-          maxValue={100}
-          ranges={{
-            good: [-Infinity, 60],
-            average: [60, 90],
-            bad: [90, Infinity],
-          }}
-        >
-          {`${toFixed(bearingDamage)}%`}
-        </ProgressBar>
+      <LabeledList.Item label="Вырабатываемая мощность">
+        {typeof power === 'number' && Number.isFinite(power)
+          ? formatPower(power)
+          : '—'}
+      </LabeledList.Item>
+      <LabeledList.Item label="Износ подшипников">
+        {typeof bearingDamage === 'number' ? (
+          <ProgressBar
+            value={bearingDamage}
+            minValue={0}
+            maxValue={100}
+            ranges={{
+              good: [-Infinity, 60],
+              average: [60, 90],
+              bad: [90, Infinity],
+            }}
+          >
+            {`${toFixed(bearingDamage)}%`}
+          </ProgressBar>
+        ) : (
+          '—'
+        )}
       </LabeledList.Item>
     </LabeledList>
   );
